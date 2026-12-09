@@ -18,8 +18,6 @@ import (
 	"go.laravel.com/web"
 )
 
-// dial starts a server for handler, whose request bodies may pause for
-// timeout, and opens a connection to it.
 func dial(t *testing.T, timeout time.Duration, handler web.Handler) (net.Conn, *bufio.Reader) {
 	t.Helper()
 	k, _ := kernel(handler)
@@ -36,8 +34,6 @@ func dial(t *testing.T, timeout time.Duration, handler web.Handler) (net.Conn, *
 	return conn, bufio.NewReader(conn)
 }
 
-// answer reads the response on conn within wait and returns its status and
-// body, or fails the test.
 func answer(t *testing.T, conn net.Conn, reader *bufio.Reader, wait time.Duration) (int, string) {
 	t.Helper()
 	conn.SetReadDeadline(time.Now().Add(wait))
@@ -53,7 +49,6 @@ func answer(t *testing.T, conn net.Conn, reader *bufio.Reader, wait time.Duratio
 	return res.StatusCode, string(body)
 }
 
-// closed reports whether the server closes conn within wait.
 func closed(conn net.Conn, reader *bufio.Reader, wait time.Duration) bool {
 	conn.SetReadDeadline(time.Now().Add(wait))
 	_, err := reader.ReadByte()
@@ -153,7 +148,6 @@ func TestPeekingWaitsForTheBodyOnlySoLongInAll(t *testing.T) {
 	})
 
 	io.WriteString(conn, "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1000\r\n\r\n")
-	// One byte every 50ms never lets a single read wait 300ms.
 	go func() {
 		for range 1000 {
 			if _, err := conn.Write([]byte("a")); err != nil {
@@ -213,7 +207,6 @@ func TestABodyThatArrivesKeepsTheConnectionAndTheContext(t *testing.T) {
 				return web.Fail(err)
 			}
 		}
-		// Longer than a read may wait, to show no deadline is left behind.
 		time.Sleep(300 * time.Millisecond)
 		if err := r.Context().Err(); err != nil {
 			return web.Text("canceled: " + err.Error())
@@ -231,8 +224,6 @@ func TestABodyThatArrivesKeepsTheConnectionAndTheContext(t *testing.T) {
 	}
 }
 
-// fullDuplex is a standard handler that answers before it reads the body, and
-// reads it only when read is set.
 func fullDuplex(read bool) web.Handler {
 	return web.WrapHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn := http.NewResponseController(w)
@@ -270,7 +261,6 @@ func TestAFullDuplexHandlerReadsTheBodyAfterItsResponseBegins(t *testing.T) {
 	if line, _ := lines.ReadString('\n'); line != "ready\n" {
 		t.Fatalf("got %q before sending the body, want \"ready\\n\"", line)
 	}
-	// Only once the response is under way does the client send its body.
 	io.WriteString(conn, "hello")
 
 	if line, _ := lines.ReadString('\n'); line != "got hello\n" {
@@ -304,8 +294,6 @@ func TestASlowButSteadyBodyIsReadInFull(t *testing.T) {
 	})
 
 	io.WriteString(conn, "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 20\r\n\r\n")
-	// A byte every 50ms takes a second in all, five times the timeout, but
-	// never pauses for long.
 	for range 20 {
 		io.WriteString(conn, "a")
 		time.Sleep(50 * time.Millisecond)
@@ -336,7 +324,6 @@ func TestAnEarlyHintLeavesTheBodyReadable(t *testing.T) {
 	if err != nil || hint.StatusCode != http.StatusEarlyHints {
 		t.Fatalf("got %v %v, want a 103 before sending the body", hint, err)
 	}
-	// Only once the hint arrives does the client send its body.
 	io.WriteString(conn, "hello")
 
 	if status, body := answer(t, conn, reader, 5*time.Second); status != http.StatusOK || body != "got hello" {
@@ -392,7 +379,6 @@ func TestAHijackedConnectionKeepsItsBody(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		// The handler returns, and the connection lives on.
 		go func() {
 			defer hijacked.Close()
 			body := make([]byte, 5)
@@ -403,7 +389,6 @@ func TestAHijackedConnectionKeepsItsBody(t *testing.T) {
 	})))
 
 	io.WriteString(conn, "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\n")
-	// Longer than the server waits for an unread body.
 	time.Sleep(300 * time.Millisecond)
 	io.WriteString(conn, "hello")
 
@@ -417,7 +402,6 @@ func TestAStreamedResponseKeepsItsContextWhileAnUnreadBodyArrives(t *testing.T) 
 	conn, reader := dial(t, time.Minute, func(r *web.Request) *web.Response {
 		return web.Stream(func(w io.Writer) error {
 			for i := range 3 {
-				// Longer than the server waits for an unread body.
 				time.Sleep(100 * time.Millisecond)
 				if r.Context().Err() != nil {
 					return nil
@@ -517,7 +501,6 @@ func TestAStandardHandlerThatAnswersLateKeepsItsContext(t *testing.T) {
 	defer web.ShortenBodyDrain(100 * time.Millisecond)()
 	conn, reader := dial(t, time.Minute, web.WrapHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
-		// Longer than the server waits for an unread body.
 		time.Sleep(300 * time.Millisecond)
 		io.WriteString(w, "sent ")
 		http.NewResponseController(w).Flush()
@@ -525,7 +508,6 @@ func TestAStandardHandlerThatAnswersLateKeepsItsContext(t *testing.T) {
 		fmt.Fprint(w, r.Context().Err())
 	})))
 
-	// More than the server has read along with the request's head.
 	io.WriteString(conn, "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 65536\r\n\r\n"+strings.Repeat("x", 65536))
 
 	if status, body := answer(t, conn, reader, 5*time.Second); status != http.StatusAccepted || body != "sent <nil>" {
@@ -586,7 +568,6 @@ func TestAServersReadTimeoutStillBoundsTheBody(t *testing.T) {
 	defer conn.Close()
 
 	io.WriteString(conn, "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 20\r\n\r\n")
-	// Steady, so only the server's bound on the whole request ends the read.
 	go func() {
 		for range 20 {
 			io.WriteString(conn, "a")
@@ -627,13 +608,11 @@ func TestAWriterWithoutDeadlinesLeavesAnUnreadBodyAlone(t *testing.T) {
 
 func TestAnUnreadBodyEndingWithTheLastByteReadKeepsTheContext(t *testing.T) {
 	conn, reader := dial(t, time.Minute, func(r *web.Request) *web.Response {
-		// Long enough for a deadline left on the connection to fire.
 		time.Sleep(200 * time.Millisecond)
 
 		return web.Text(fmt.Sprint(r.Context().Err()))
 	})
 
-	// One byte more than the server reads of an unread body.
 	size := 256<<10 + 1
 	go io.WriteString(conn, fmt.Sprintf("POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: %d\r\n\r\n", size)+strings.Repeat("x", size))
 	if status, body := answer(t, conn, reader, 5*time.Second); status != http.StatusOK || body != "<nil>" {
@@ -661,7 +640,6 @@ func TestARefusedUploadIsLoggedWithItsStatus(t *testing.T) {
 	defer conn.Close()
 	reader := bufio.NewReader(conn)
 
-	// The client has sent only the start of its upload.
 	io.WriteString(conn, "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1048576\r\n\r\n"+strings.Repeat("x", 1000))
 
 	if status, _ := answer(t, conn, reader, 5*time.Second); status != http.StatusUnauthorized {
@@ -713,7 +691,6 @@ func TestAnUnreadBodyTooLongToWaitForKeepsTheHandlersContext(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			conn, reader := dial(t, time.Minute, handler)
 
-			// More than the server reads of an unread body, all of it sent.
 			go io.WriteString(conn, "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 300000\r\n\r\n"+strings.Repeat("x", 300000))
 
 			if status, body := answer(t, conn, reader, 5*time.Second); status != http.StatusOK || body != "started <nil>" {
@@ -723,8 +700,6 @@ func TestAnUnreadBodyTooLongToWaitForKeepsTheHandlersContext(t *testing.T) {
 	}
 }
 
-// serveHTTP2 starts a TLS server speaking HTTP/2 for handler, whose request
-// bodies may pause for timeout, and returns a client for it.
 func serveHTTP2(t *testing.T, timeout time.Duration, handler web.Handler) (*httptest.Server, *http.Client) {
 	t.Helper()
 	k, _ := kernel(handler)
@@ -738,8 +713,6 @@ func serveHTTP2(t *testing.T, timeout time.Duration, handler web.Handler) (*http
 	return server, server.Client()
 }
 
-// post sends body to server over HTTP/2 and returns the response's status and
-// body, or fails the test.
 func post(t *testing.T, server *httptest.Server, client *http.Client, body io.Reader) (int, string) {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodPost, server.URL, body)
@@ -864,8 +837,6 @@ func TestABodyThatStopsArrivingKeepsTheContext(t *testing.T) {
 	after := make(chan error, 1)
 	conn, reader := dial(t, 200*time.Millisecond, func(r *web.Request) *web.Response {
 		_, err := r.JSON[map[string]any]()
-		// Long enough for the server's context, which the read ended, to
-		// reach the request's.
 		time.Sleep(100 * time.Millisecond)
 		after <- r.Context().Err()
 
@@ -910,7 +881,6 @@ func TestARefusedUploadTooLongToReadIsAnsweredAtOnce(t *testing.T) {
 		return web.Fail(&web.Error{Status: http.StatusUnauthorized})
 	})
 
-	// The client has sent only the start of its upload.
 	io.WriteString(conn, "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1048576\r\n\r\n"+strings.Repeat("x", 1000))
 	started := time.Now()
 
@@ -961,8 +931,6 @@ func TestAnHTTP2HandlerPastItsTimeoutWhileReadingTheBodyLeavesTheServerRunning(t
 		return web.Text("read")
 	})
 
-	// The route's timeout answers just as the body's read gives up, so some
-	// reads give up after their request is done.
 	for extra := time.Duration(0); extra <= 400*time.Microsecond; extra += 20 * time.Microsecond {
 		server, client := serveHTTP2(t, 50*time.Millisecond+extra, read.Within(50*time.Millisecond, errors.New("too slow")))
 		var requests sync.WaitGroup

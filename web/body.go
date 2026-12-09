@@ -678,8 +678,6 @@ func (b *limitedBody) peek(n int) ([]byte, error) {
 	}
 
 	if want := n - len(b.peeked); want > 0 && b.peekErr == nil {
-		// Peeking happens before routing, outside any route's timeout, so a
-		// client sending a byte at a time can't stretch it out.
 		if conn, ok := b.body.(*connBody); ok && conn.timeout > 0 {
 			until := time.Now().Add(conn.timeout)
 			old := conn.waitUntil(until)

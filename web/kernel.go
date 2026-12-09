@@ -188,13 +188,10 @@ func (k *Kernel) ServeHTTP(w http.ResponseWriter, hr *http.Request) {
 		res.Header[RequestIDHeader] = []string{r.ID()}
 	}
 
-	// A handler that returned its response is done with the body. One that
-	// writes the response itself may still read it.
 	if res.stream == nil {
 		written.end()
 	}
 	func() {
-		// A handler that panics as it writes is done with the body too.
 		defer written.end()
 		res.write(written, r)
 	}()
@@ -205,8 +202,6 @@ func (k *Kernel) ServeHTTP(w http.ResponseWriter, hr *http.Request) {
 	// when it notices, but a file sent with sendfile fails without telling
 	// it, so the writer notices too. Keep a 5xx status on the span so a
 	// server error isn't masked as a client disconnect.
-	// Giving up on a body the client still owed ends the request's context
-	// too, with the client still there to get the response.
 	if ctx := hr.Context(); written.left || !written.owed && ctx.Err() != nil && context.Cause(ctx) == context.Canceled {
 		status = statusClientClosed
 		if spanStatus < http.StatusInternalServerError {
@@ -222,29 +217,13 @@ type statusWriter struct {
 	http.ResponseWriter
 	status int
 	left   bool
-	// body is an HTTP/1 request's body, which is read no further once the
-	// handler is done with it.
-	body *connBody
-	// stream is an HTTP/2 or HTTP/3 request's body, which lets go of the
-	// writer once the request is done.
+	body   *connBody
 	stream *connBody
-	// duplex reports whether the handler may read the body while it writes
-	// the response, so the body ends only once the handler returns.
 	duplex bool
-	// reads reports whether the handler asked to read the body while it
-	// writes the response, so a flush leaves the body to it.
-	reads bool
-	// owed reports whether the client still owed some of the body when the
-	// server stopped reading it.
-	owed bool
+	reads  bool
+	owed   bool
 }
 
-// begin lets the response begin with some of the request's body unread. An
-// HTTP/1 server sends no response until it has read what's left of the body,
-// which a client may never send.
-//
-// A handler writing the response itself may still read the body, so the
-// server leaves the body to it, and end reads what's left once it returns.
 func (w *statusWriter) begin() {
 	if w.body != nil && !w.duplex && w.body.unread() {
 		w.duplex = true
@@ -252,19 +231,13 @@ func (w *statusWriter) begin() {
 	}
 }
 
-// settle reads what's left of a short body once the handler sends the start
-// of its response, as Go's server does. Only with the body at its end does
-// the server watch the connection and end the request's context when the
-// client leaves, which a stream waiting for its next event relies on. A
-// handler that asked for full duplex keeps its body, and so does one whose
-// body is too long to read here.
+// net/http only watches for client disconnects once the HTTP/1 body reaches EOF.
 func (w *statusWriter) settle() {
 	if w.body != nil && !w.reads && w.body.brief() {
 		w.end()
 	}
 }
 
-// end stops reading the request's body once the handler is done with it.
 func (w *statusWriter) end() {
 	if w.stream != nil {
 		w.stream.release()
@@ -274,16 +247,12 @@ func (w *statusWriter) end() {
 		return
 	}
 	w.body.finish()
-	// Closing the connection after the response keeps the server from
-	// reading the rest of the body before it answers.
 	if w.owed = w.body.owed(); w.owed {
 		w.Header().Set("Connection", "close")
 	}
 	w.body = nil
 }
 
-// Hijack hands the connection to a standard handler, which reads the rest of
-// the request from it.
 func (w *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
 	if err == nil {
@@ -293,8 +262,6 @@ func (w *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return conn, rw, err
 }
 
-// SetReadDeadline keeps a standard handler's own deadline for reading the
-// request, as [http.ResponseController.SetReadDeadline] sets it.
 func (w *statusWriter) SetReadDeadline(deadline time.Time) error {
 	if w.body != nil {
 		w.body.waitUntil(deadline)
@@ -306,8 +273,6 @@ func (w *statusWriter) SetReadDeadline(deadline time.Time) error {
 	return http.NewResponseController(w.ResponseWriter).SetReadDeadline(deadline)
 }
 
-// EnableFullDuplex lets a standard handler read the request's body while it
-// writes the response, as [http.ResponseController.EnableFullDuplex] does.
 func (w *statusWriter) EnableFullDuplex() error {
 	if err := http.NewResponseController(w.ResponseWriter).EnableFullDuplex(); err != nil {
 		return err
@@ -329,7 +294,6 @@ func (w *statusWriter) WriteHeader(status int) {
 	if w.status == 0 && status >= 200 {
 		w.status = status
 	}
-	// An informational response, such as 103 Early Hints, isn't the answer.
 	if status >= 200 {
 		w.begin()
 	}
@@ -459,8 +423,6 @@ func (k *Kernel) request(hr *http.Request, w http.ResponseWriter) (*Request, *st
 	st.pipeline = pipeline{cookies: cookies}
 
 	if hasBody {
-		// The request's context already refers to the body, so its fields
-		// are set in place.
 		body := &alloc.body
 		body.body = hr.Body
 		body.conn = http.NewResponseController(w)
@@ -468,7 +430,6 @@ func (k *Kernel) request(hr *http.Request, w http.ResponseWriter) (*Request, *st
 		body.continues = strings.EqualFold(strings.TrimSpace(hr.Header.Get("Expect")), "100-continue")
 		body.stream = hr.ProtoMajor > 1
 		body.left = hr.ContentLength
-		// A server that bounds reading the whole request keeps that bound.
 		if server, ok := hr.Context().Value(http.ServerContextKey).(*http.Server); ok && server.ReadTimeout > 0 {
 			alloc.body.until = time.Now().Add(server.ReadTimeout)
 		}

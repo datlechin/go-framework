@@ -56,9 +56,6 @@ func (SpoofMethods) Handle(r *web.Request, next web.Next) *web.Response {
 	return next(r)
 }
 
-// methodField returns the _method field of a form body, or "". The body
-// stays readable from its start. It fails with a 408 when peeking the body
-// times out; other read errors are left for the next reader.
 func methodField(r *web.Request) (string, error) {
 	mediaType, params, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	isForm := mediaType == "application/x-www-form-urlencoded"
@@ -66,9 +63,6 @@ func methodField(r *web.Request) (string, error) {
 		return "", nil
 	}
 
-	// A body timeout ends the request here so a stalled or trickled form
-	// can't reach routes that ignore the body. Other failed reads fail again
-	// when the rest of the body is read, which is where they are reported.
 	start, err := r.PeekBody(peeked)
 	if errors.Is(err, os.ErrDeadlineExceeded) {
 		return "", err
