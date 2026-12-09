@@ -233,6 +233,15 @@ func (b *connBody) unread() bool {
 	return !b.ended
 }
 
+// brief reports whether what's left of the body is little enough to read
+// before the response, as far as its length says.
+func (b *connBody) brief() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.left <= maxDrain+1
+}
+
 // owed reports whether the server gave up on some of the body, so the
 // connection closes after the response.
 func (b *connBody) owed() bool {

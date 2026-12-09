@@ -231,6 +231,9 @@ type statusWriter struct {
 	// duplex reports whether the handler may read the body while it writes
 	// the response, so the body ends only once the handler returns.
 	duplex bool
+	// reads reports whether the handler asked to read the body while it
+	// writes the response, so a flush leaves the body to it.
+	reads bool
 	// owed reports whether the client still owed some of the body when the
 	// server stopped reading it.
 	owed bool
@@ -246,6 +249,18 @@ func (w *statusWriter) begin() {
 	if w.body != nil && !w.duplex && w.body.unread() {
 		w.duplex = true
 		_ = http.NewResponseController(w.ResponseWriter).EnableFullDuplex()
+	}
+}
+
+// settle reads what's left of a short body once the handler sends the start
+// of its response, as Go's server does. Only with the body at its end does
+// the server watch the connection and end the request's context when the
+// client leaves, which a stream waiting for its next event relies on. A
+// handler that asked for full duplex keeps its body, and so does one whose
+// body is too long to read here.
+func (w *statusWriter) settle() {
+	if w.body != nil && !w.reads && w.body.brief() {
+		w.end()
 	}
 }
 
@@ -295,6 +310,7 @@ func (w *statusWriter) EnableFullDuplex() error {
 		return err
 	}
 	w.duplex = true
+	w.reads = true
 
 	return nil
 }
@@ -344,6 +360,7 @@ func (w *statusWriter) ReadFrom(src io.Reader) (int64, error) {
 // [http.ResponseController.Flush] doesn't lose disconnect errors behind Flush.
 func (w *statusWriter) FlushError() error {
 	w.begin()
+	w.settle()
 	err := http.NewResponseController(w.ResponseWriter).Flush()
 	if errors.Is(err, http.ErrNotSupported) {
 		return nil

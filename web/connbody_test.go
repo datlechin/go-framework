@@ -412,6 +412,34 @@ func TestAStreamedResponseKeepsItsContextWhileAnUnreadBodyArrives(t *testing.T) 
 	}
 }
 
+func TestAStreamedResponseNoticesItsClientLeavingWithTheBodyUnread(t *testing.T) {
+	noticed := make(chan bool, 1)
+	conn, reader := dial(t, time.Minute, func(r *web.Request) *web.Response {
+		return web.Stream(func(w io.Writer) error {
+			io.WriteString(w, "started")
+			select {
+			case <-r.Context().Done():
+				noticed <- true
+			case <-time.After(3 * time.Second):
+				noticed <- false
+			}
+
+			return nil
+		})
+	})
+
+	io.WriteString(conn, "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\n\r\na=1")
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := http.ReadResponse(reader, nil); err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+
+	if !<-noticed {
+		t.Error("the stream kept running after its client left")
+	}
+}
+
 func TestAStandardHandlerThatPanicsDoesntWaitForABodyThatNeverArrives(t *testing.T) {
 	conn, reader := dial(t, time.Minute, web.WrapHandler(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		panic(http.ErrAbortHandler)
