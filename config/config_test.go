@@ -35,7 +35,7 @@ func TestDefault(t *testing.T) {
 			MaxFileUploads:  20,
 			MaxInputVars:    1000,
 			MaxConnections:  8192,
-			BodyTimeout:     30 * time.Second,
+			BodyTimeout:     60 * time.Second,
 		},
 		Session: config.Session{
 			Driver:   "cookie",

@@ -61,7 +61,7 @@ func (r *Request) buffer() ([]byte, error) {
 // to inspect the start of a body before routing applies route-specific limits.
 //
 // PeekBody waits for the bytes at most
-// [go.laravel.com/config.Server.BodyTimeout] in all (30 seconds by default), so
+// [go.laravel.com/config.Server.BodyTimeout] in all (60 seconds by default), so
 // a client sending its body a byte at a time can't hold the request before
 // routing.
 //

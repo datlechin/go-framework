@@ -376,7 +376,7 @@ func serverFromEnv(env *Env, cloud bool) Server {
 		MaxFileUploads:  env.Value("SERVER_MAX_FILE_UPLOADS", 20, parseCount),
 		MaxInputVars:    env.Value("SERVER_MAX_INPUT_VARS", 1000, parseCount),
 		MaxConnections:  env.Value("SERVER_MAX_CONNECTIONS", 8192, parseCount),
-		BodyTimeout:     time.Duration(env.Value("SERVER_BODY_TIMEOUT", 30, parseCount)) * time.Second,
+		BodyTimeout:     time.Duration(env.Value("SERVER_BODY_TIMEOUT", 60, parseCount)) * time.Second,
 	}
 }
 

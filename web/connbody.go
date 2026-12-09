@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -40,12 +41,52 @@ type connBody struct {
 	// timer ends a read of a stream's body that waits too long.
 	timer *time.Timer
 
-	mu      sync.Mutex
-	until   time.Time // when set, no read waits past it
-	started bool      // a read has asked the client for bytes
-	ended   bool      // the body has been read to its end
-	stalled bool      // a read gave up waiting for the client
-	stopped bool      // the handler is done with the body, so reads fail
+	mu       sync.Mutex
+	until    time.Time // when set, no read waits past it
+	deadline time.Time // when the read in progress gives up, if it does
+	left     int64     // how much of a body of known length is unread, or -1
+	started  bool      // a read has asked the client for bytes
+	reading  bool      // a read is waiting for the client
+	ended    bool      // the body has been read to its end
+	stalled  bool      // a read gave up waiting for the client
+	stopped  bool      // the handler is done with the body, so reads fail
+	unbound  bool      // the writer sets no deadlines, so it isn't the server's own
+}
+
+// context returns the request's context. Go's server ends its own context
+// when a read of the connection fails, as it does when the body's deadline
+// passes, with the client still there to get the response. The request's
+// context ends with the server's for any other reason.
+func (b *connBody) context(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, expire := context.WithoutCancel(parent), context.CancelFunc(func() {})
+	if deadline, ok := parent.Deadline(); ok {
+		ctx, expire = context.WithDeadline(ctx, deadline)
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	stop := context.AfterFunc(parent, func() {
+		if !b.gaveUp() {
+			cancel(context.Cause(parent))
+		}
+	})
+
+	return ctx, func() {
+		stop()
+		cancel(nil)
+		expire()
+	}
+}
+
+// gaveUp reports whether the body's own deadline, rather than the client
+// leaving, ended a read of the connection.
+func (b *connBody) gaveUp() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.ended {
+		return false
+	}
+	late := b.reading && !b.deadline.IsZero() && !time.Now().Before(b.deadline)
+
+	return late || b.stalled || b.stopped && !b.unbound
 }
 
 func (b *connBody) Read(p []byte) (int, error) {
@@ -73,12 +114,18 @@ func (b *connBody) Read(p []byte) (int, error) {
 		if !deadline.IsZero() {
 			_ = b.conn.SetReadDeadline(deadline)
 		}
+		b.deadline = deadline
 	}
 	b.started = true
+	b.reading = true
 	b.mu.Unlock()
 
 	n, err := b.body.Read(p)
 	b.mu.Lock()
+	b.reading = false
+	if b.left >= int64(n) {
+		b.left -= int64(n)
+	}
 	switch {
 	case b.stopped:
 	case over(err):
@@ -109,7 +156,7 @@ func (b *connBody) readStream(p []byte) (int, error) {
 
 	if bounded {
 		if b.timer == nil {
-			b.timer = time.AfterFunc(wait, func() { _ = b.conn.SetReadDeadline(longAgo) })
+			b.timer = time.AfterFunc(wait, b.endStream)
 		} else {
 			b.timer.Reset(wait)
 		}
@@ -120,6 +167,25 @@ func (b *connBody) readStream(p []byte) (int, error) {
 	}
 
 	return n, err
+}
+
+// endStream ends a stream's body whose read waited too long. A handler past
+// its route's timeout may still be reading once the request is done, when
+// the server's writer is no longer safe to use, so release keeps it away.
+func (b *connBody) endStream() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.stopped {
+		_ = b.conn.SetReadDeadline(longAgo)
+	}
+}
+
+// release keeps a stream's body from using the server's writer once the
+// request is done. The server ends the body's reads itself.
+func (b *connBody) release() {
+	b.mu.Lock()
+	b.stopped = true
+	b.mu.Unlock()
 }
 
 // Close stops reading the body. Closing an HTTP/1 body reads what's left of
@@ -167,15 +233,13 @@ func (b *connBody) unread() bool {
 	return !b.ended
 }
 
-// giveUp stops reading the body without waiting for the rest of it, for a
-// connection that closes after the response.
-func (b *connBody) giveUp() {
+// owed reports whether the server gave up on some of the body, so the
+// connection closes after the response.
+func (b *connBody) owed() bool {
 	b.mu.Lock()
-	b.stopped = true
-	if !b.ended {
-		_ = b.conn.SetReadDeadline(longAgo)
-	}
-	b.mu.Unlock()
+	defer b.mu.Unlock()
+
+	return !b.ended && !b.unbound
 }
 
 // finish stops reading an HTTP/1 request's body once the handler is done with
@@ -206,6 +270,15 @@ func (b *connBody) finish() {
 	// A writer that sets no deadlines isn't the server's own, and reading
 	// the body through it could wait without end.
 	if b.conn.SetReadDeadline(time.Now().Add(bodyDrainTimeout)) != nil {
+		b.unbound = true
+		b.mu.Unlock()
+
+		return
+	}
+	// More than the read below takes is still to come, so there's nothing
+	// to wait for.
+	if b.left > maxDrain+1 {
+		_ = b.conn.SetReadDeadline(longAgo)
 		b.mu.Unlock()
 
 		return

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -776,5 +777,135 @@ func TestClosingAnHTTP2BodyStillArrivingDoesntWait(t *testing.T) {
 	}
 	if took > 100*time.Millisecond {
 		t.Errorf("closing the body took %s, want no wait", took)
+	}
+}
+
+func TestABodyThatStopsArrivingKeepsTheContext(t *testing.T) {
+	after := make(chan error, 1)
+	conn, reader := dial(t, 200*time.Millisecond, func(r *web.Request) *web.Response {
+		_, err := r.JSON[map[string]any]()
+		// Long enough for the server's context, which the read ended, to
+		// reach the request's.
+		time.Sleep(100 * time.Millisecond)
+		after <- r.Context().Err()
+
+		return web.Fail(err)
+	})
+
+	io.WriteString(conn, "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 10\r\n\r\n{\"a\"")
+
+	if status, _ := answer(t, conn, reader, 5*time.Second); status != http.StatusRequestTimeout {
+		t.Errorf("got %d, want 408", status)
+	}
+	if err := <-after; err != nil {
+		t.Errorf("the context ended with %v, want it live for the work after the read", err)
+	}
+}
+
+func TestAClientLeavingPartWayThroughItsBodyEndsTheContext(t *testing.T) {
+	ended := make(chan bool, 1)
+	conn, _ := dial(t, time.Minute, func(r *web.Request) *web.Response {
+		io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+			ended <- true
+		case <-time.After(3 * time.Second):
+			ended <- false
+		}
+
+		return web.Text("read")
+	})
+
+	io.WriteString(conn, "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 10\r\n\r\n{\"a\"")
+	time.Sleep(100 * time.Millisecond)
+	conn.Close()
+
+	if !<-ended {
+		t.Error("the context stayed live after the client left")
+	}
+}
+
+func TestARefusedUploadTooLongToReadIsAnsweredAtOnce(t *testing.T) {
+	conn, reader := dial(t, time.Minute, func(r *web.Request) *web.Response {
+		return web.Fail(&web.Error{Status: http.StatusUnauthorized})
+	})
+
+	// The client has sent only the start of its upload.
+	io.WriteString(conn, "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1048576\r\n\r\n"+strings.Repeat("x", 1000))
+	started := time.Now()
+
+	if status, _ := answer(t, conn, reader, 5*time.Second); status != http.StatusUnauthorized {
+		t.Errorf("got %d, want 401", status)
+	}
+	if waited := time.Since(started); waited > 500*time.Millisecond {
+		t.Errorf("answered after %s, want no wait for a body too long to read", waited)
+	}
+	if !closed(conn, reader, 5*time.Second) {
+		t.Error("the connection stayed open with the body still owed")
+	}
+}
+
+func TestAWriterWithoutDeadlinesIsntToldToCloseTheConnection(t *testing.T) {
+	k, _ := kernel(func(r *web.Request) *web.Response { return web.Text("ok") })
+	recorded := httptest.NewRecorder()
+
+	k.ServeHTTP(recorded, httptest.NewRequest(http.MethodPost, "/", strings.NewReader("a=1")))
+
+	if got := recorded.Header().Get("Connection"); got != "" {
+		t.Errorf("got Connection: %s, want none", got)
+	}
+}
+
+func TestAStreamedResponseKeepsTheConnectionWhenItsUnreadBodyArrived(t *testing.T) {
+	conn, reader := dial(t, time.Minute, func(*web.Request) *web.Response {
+		return web.Stream(func(w io.Writer) error {
+			_, err := io.WriteString(w, "streamed")
+
+			return err
+		})
+	})
+
+	for range 2 {
+		io.WriteString(conn, "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\n\r\na=1")
+
+		if status, body := answer(t, conn, reader, 5*time.Second); status != http.StatusOK || body != "streamed" {
+			t.Fatalf("got %d %q, want 200 \"streamed\"", status, body)
+		}
+	}
+}
+
+func TestAnHTTP2HandlerPastItsTimeoutWhileReadingTheBodyLeavesTheServerRunning(t *testing.T) {
+	read := web.Handler(func(r *web.Request) *web.Response {
+		io.Copy(io.Discard, r.Body)
+
+		return web.Text("read")
+	})
+
+	// The route's timeout answers just as the body's read gives up, so some
+	// reads give up after their request is done.
+	for extra := time.Duration(0); extra <= 400*time.Microsecond; extra += 20 * time.Microsecond {
+		server, client := serveHTTP2(t, 50*time.Millisecond+extra, read.Within(50*time.Millisecond, errors.New("too slow")))
+		var requests sync.WaitGroup
+		for range 100 {
+			requests.Go(func() {
+				body, sender := io.Pipe()
+				defer sender.Close()
+				go io.WriteString(sender, "x")
+				req, err := http.NewRequest(http.MethodPost, server.URL, body)
+				if err != nil {
+					t.Error(err)
+
+					return
+				}
+				res, err := client.Do(req)
+				if err != nil {
+					t.Error(err)
+
+					return
+				}
+				res.Body.Close()
+			})
+		}
+		requests.Wait()
 	}
 }

@@ -225,44 +225,43 @@ type statusWriter struct {
 	// body is an HTTP/1 request's body, which is read no further once the
 	// handler is done with it.
 	body *connBody
-	// duplex reports whether the handler reads the body while it writes the
-	// response, so the body ends only once the handler returns.
+	// stream is an HTTP/2 or HTTP/3 request's body, which lets go of the
+	// writer once the request is done.
+	stream *connBody
+	// duplex reports whether the handler may read the body while it writes
+	// the response, so the body ends only once the handler returns.
 	duplex bool
-	// closes reports whether the connection closes after the response,
-	// because the handler began writing it with some of the body unread.
-	closes bool
 	// owed reports whether the client still owed some of the body when the
 	// server stopped reading it.
 	owed bool
 }
 
-// begin stops reading the request's body as the response begins. An HTTP/1
-// server sends no response until it has read what's left of the body, which
-// a client may never send.
+// begin lets the response begin with some of the request's body unread. An
+// HTTP/1 server sends no response until it has read what's left of the body,
+// which a client may never send.
 //
-// A handler writing the response itself may still read the body, so its
-// connection closes after the response instead, which makes the server answer
-// without that read.
+// A handler writing the response itself may still read the body, so the
+// server leaves the body to it, and end reads what's left once it returns.
 func (w *statusWriter) begin() {
-	if w.body != nil && !w.duplex && !w.closes && w.body.unread() {
-		w.closes = true
-		w.Header().Set("Connection", "close")
+	if w.body != nil && !w.duplex && w.body.unread() {
+		w.duplex = true
+		_ = http.NewResponseController(w.ResponseWriter).EnableFullDuplex()
 	}
 }
 
 // end stops reading the request's body once the handler is done with it.
 func (w *statusWriter) end() {
+	if w.stream != nil {
+		w.stream.release()
+		w.stream = nil
+	}
 	if w.body == nil {
 		return
 	}
-	if w.closes {
-		w.body.giveUp()
-	} else {
-		w.body.finish()
-	}
+	w.body.finish()
 	// Closing the connection after the response keeps the server from
 	// reading the rest of the body before it answers.
-	if w.owed = w.body.unread(); w.owed {
+	if w.owed = w.body.owed(); w.owed {
 		w.Header().Set("Connection", "close")
 	}
 	w.body = nil
@@ -388,7 +387,23 @@ type requestAlloc struct {
 func (k *Kernel) request(hr *http.Request, w http.ResponseWriter) (*Request, *statusWriter) {
 	cfg := k.config()
 	id := requestID(hr.Header)
-	ctx, cancel := context.WithCancel(hr.Context())
+	alloc := &requestAlloc{
+		limits: Limits{
+			Body:    2 << 20,
+			Uploads: 16 << 20,
+			Fields:  cfg.Server.MaxInputVars,
+			Files:   cfg.Server.MaxFileUploads,
+		},
+		written: statusWriter{ResponseWriter: w},
+	}
+	hasBody := hr.Body != nil && hr.Body != http.NoBody
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if hasBody && hr.ProtoMajor == 1 {
+		ctx, cancel = alloc.body.context(hr.Context())
+	} else {
+		ctx, cancel = context.WithCancel(hr.Context())
+	}
 	ctx = loghandler.WithRequestID(ctx, id)
 	if vals := hr.Header["Cloud-Request-Id"]; len(vals) > 0 && isReasonableID(vals[0]) {
 		ctx = cloud.WithRequestID(ctx, vals[0])
@@ -411,15 +426,6 @@ func (k *Kernel) request(hr *http.Request, w http.ResponseWriter) (*Request, *st
 		}
 	}
 
-	alloc := &requestAlloc{
-		limits: Limits{
-			Body:    2 << 20,
-			Uploads: 16 << 20,
-			Fields:  cfg.Server.MaxInputVars,
-			Files:   cfg.Server.MaxFileUploads,
-		},
-		written: statusWriter{ResponseWriter: w},
-	}
 	st := &alloc.state
 	st.kernel = k
 	st.id = id
@@ -432,20 +438,24 @@ func (k *Kernel) request(hr *http.Request, w http.ResponseWriter) (*Request, *st
 	st.limits = &alloc.limits
 	st.pipeline = pipeline{cookies: cookies}
 
-	if hr.Body != nil && hr.Body != http.NoBody {
-		alloc.body = connBody{
-			body:      hr.Body,
-			conn:      http.NewResponseController(w),
-			timeout:   cfg.Server.BodyTimeout,
-			continues: strings.EqualFold(strings.TrimSpace(hr.Header.Get("Expect")), "100-continue"),
-			stream:    hr.ProtoMajor > 1,
-		}
+	if hasBody {
+		// The request's context already refers to the body, so its fields
+		// are set in place.
+		body := &alloc.body
+		body.body = hr.Body
+		body.conn = http.NewResponseController(w)
+		body.timeout = cfg.Server.BodyTimeout
+		body.continues = strings.EqualFold(strings.TrimSpace(hr.Header.Get("Expect")), "100-continue")
+		body.stream = hr.ProtoMajor > 1
+		body.left = hr.ContentLength
 		// A server that bounds reading the whole request keeps that bound.
 		if server, ok := hr.Context().Value(http.ServerContextKey).(*http.Server); ok && server.ReadTimeout > 0 {
 			alloc.body.until = time.Now().Add(server.ReadTimeout)
 		}
 		if hr.ProtoMajor == 1 {
 			alloc.written.body = &alloc.body
+		} else {
+			alloc.written.stream = &alloc.body
 		}
 		hr.Body = &alloc.body
 		hr.Body = newLimitedBody(hr, st.limits)
