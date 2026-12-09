@@ -45,6 +45,7 @@ type connBody struct {
 	until    time.Time // when set, no read waits past it
 	deadline time.Time // when the read in progress gives up, if it does
 	left     int64     // how much of a body of known length is unread, or -1
+	readGen  uint64    // distinguishes an in-flight stream timer callback from later reads
 	started  bool      // a read has asked the client for bytes
 	reading  bool      // a read is waiting for the client
 	ended    bool      // the body has been read to its end
@@ -158,25 +159,48 @@ func timedOut(err error) error {
 // stream's body only if the read is still waiting when it fires.
 func (b *connBody) readStream(p []byte) (int, error) {
 	b.mu.Lock()
+	if b.stopped {
+		b.mu.Unlock()
+
+		return 0, http.ErrBodyReadAfterClose
+	}
 	wait, bounded := b.timeout, b.timeout > 0
 	if !b.until.IsZero() {
 		if left := time.Until(b.until); !bounded || left < wait {
 			wait, bounded = left, true
 		}
 	}
-	b.mu.Unlock()
+	if bounded && wait <= 0 {
+		_ = b.conn.SetReadDeadline(longAgo)
+		b.stalled = true
+		b.mu.Unlock()
 
+		return 0, timedOut(os.ErrDeadlineExceeded)
+	}
+	gen := b.readGen
+	b.reading = true
 	if bounded {
 		if b.timer == nil {
-			b.timer = time.AfterFunc(wait, b.endStream)
+			b.timer = time.AfterFunc(wait, func() { b.endStream(gen) })
 		} else {
 			b.timer.Reset(wait)
 		}
 	}
+	b.mu.Unlock()
+
 	n, err := b.body.Read(p)
-	if bounded {
-		b.timer.Stop()
+
+	b.mu.Lock()
+	b.reading = false
+	if bounded && b.timer != nil && !b.timer.Stop() {
+		// The callback already started (or is about to), so advance the
+		// generation and discard this timer so a stale callback can't poison
+		// a later read.
+		b.readGen++
+		b.timer = nil
 	}
+	b.stalled = b.stalled || errors.Is(err, os.ErrDeadlineExceeded)
+	b.mu.Unlock()
 
 	return n, timedOut(err)
 }
@@ -184,10 +208,10 @@ func (b *connBody) readStream(p []byte) (int, error) {
 // endStream ends a stream's body whose read waited too long. A handler past
 // its route's timeout may still be reading once the request is done, when
 // the server's writer is no longer safe to use, so release keeps it away.
-func (b *connBody) endStream() {
+func (b *connBody) endStream(gen uint64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !b.stopped {
+	if !b.stopped && b.reading && b.readGen == gen {
 		_ = b.conn.SetReadDeadline(longAgo)
 	}
 }
@@ -197,6 +221,10 @@ func (b *connBody) endStream() {
 func (b *connBody) release() {
 	b.mu.Lock()
 	b.stopped = true
+	if b.timer != nil {
+		b.timer.Stop()
+		b.timer = nil
+	}
 	b.mu.Unlock()
 }
 

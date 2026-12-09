@@ -2,11 +2,13 @@ package middleware
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 
 	"go.laravel.com/web"
@@ -36,7 +38,11 @@ func (SpoofMethods) Handle(r *web.Request, next web.Next) *web.Response {
 
 	method := r.Header.Get("X-HTTP-Method-Override")
 	if method == "" {
-		method = methodField(r)
+		var err error
+		method, err = methodField(r)
+		if err != nil {
+			return web.Fail(err)
+		}
 	}
 	if method == "" {
 		method = r.URL.Query().Get("_method")
@@ -51,17 +57,22 @@ func (SpoofMethods) Handle(r *web.Request, next web.Next) *web.Response {
 }
 
 // methodField returns the _method field of a form body, or "". The body
-// stays readable from its start.
-func methodField(r *web.Request) string {
+// stays readable from its start. It fails with a 408 when peeking the body
+// times out; other read errors are left for the next reader.
+func methodField(r *web.Request) (string, error) {
 	mediaType, params, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	isForm := mediaType == "application/x-www-form-urlencoded"
 	if !isForm && mediaType != "multipart/form-data" || r.Body == nil || r.Body == http.NoBody {
-		return ""
+		return "", nil
 	}
 
-	// A failed read fails again when the rest of the body is read, which
-	// is where the error is reported.
-	start, _ := r.PeekBody(peeked)
+	// A body timeout ends the request here so a stalled or trickled form
+	// can't reach routes that ignore the body. Other failed reads fail again
+	// when the rest of the body is read, which is where they are reported.
+	start, err := r.PeekBody(peeked)
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		return "", err
+	}
 
 	if isForm {
 		// A pair cut off by the limit is dropped, since its value may be
@@ -71,22 +82,22 @@ func methodField(r *web.Request) string {
 		}
 		fields, _ := url.ParseQuery(string(start))
 
-		return fields.Get("_method")
+		return fields.Get("_method"), nil
 	}
 
 	parts := multipart.NewReader(bytes.NewReader(start), params["boundary"])
 	for {
 		part, err := parts.NextPart()
 		if err != nil || part.FileName() != "" {
-			return ""
+			return "", nil
 		}
 
 		value, err := io.ReadAll(part)
 		if err != nil {
-			return ""
+			return "", nil
 		}
 		if part.FormName() == "_method" {
-			return string(value)
+			return string(value), nil
 		}
 	}
 }

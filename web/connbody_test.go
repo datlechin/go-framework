@@ -811,6 +811,34 @@ func TestAnHTTP2BodyThatStopsArrivingTimesOut(t *testing.T) {
 	}
 }
 
+func TestHTTP2PeekingWaitsForTheBodyOnlySoLongInAll(t *testing.T) {
+	server, client := serveHTTP2(t, 250*time.Millisecond, func(r *web.Request) *web.Response {
+		if _, err := r.PeekBody(1000); err != nil {
+			return web.Fail(err)
+		}
+
+		return web.Text("ok")
+	})
+	body, sender := io.Pipe()
+	t.Cleanup(func() { sender.Close() })
+	go func() {
+		for range 1000 {
+			if _, err := io.WriteString(sender, "a"); err != nil {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+	started := time.Now()
+
+	if status, _ := post(t, server, client, body); status != http.StatusRequestTimeout {
+		t.Errorf("got %d, want 408", status)
+	}
+	if waited := time.Since(started); waited > 2*time.Second {
+		t.Errorf("answered after %s, want about 250ms", waited)
+	}
+}
+
 func TestClosingAnHTTP2BodyStillArrivingDoesntWait(t *testing.T) {
 	var took time.Duration
 	server, client := serveHTTP2(t, time.Minute, func(r *web.Request) *web.Response {

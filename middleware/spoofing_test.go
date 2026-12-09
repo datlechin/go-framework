@@ -1,12 +1,17 @@
 package middleware_test
 
 import (
+	"bufio"
 	"bytes"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"go.laravel.com/middleware"
 	"go.laravel.com/routing"
@@ -181,5 +186,80 @@ func TestPeekedBytesCountAgainstLoweredRouteLimits(t *testing.T) {
 
 		client.Post("/raw", url.Values{"_method": {"PUT"}, "title": {strings.Repeat("a", 40)}}).
 			AssertStatus(http.StatusRequestEntityTooLarge)
+	})
+}
+
+func TestSpoofMethodsFailsWith408WhenFormBodyStallsOrTrickles(t *testing.T) {
+	cfg := settings()
+	cfg.Server.BodyTimeout = 200 * time.Millisecond
+
+	var called atomic.Bool
+	router := routing.New()
+	router.Post("/ignore", func(*web.Request) *web.Response {
+		called.Store(true)
+		return web.Text("ok")
+	})
+	router.Delete("/ignore", func(*web.Request) *web.Response {
+		called.Store(true)
+		return web.Text("deleted")
+	})
+	handler, err := router.Handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := newKernel(cfg, handler.Through(middleware.SpoofMethods{}), router.Lookup)
+	server := httptest.NewServer(k)
+	defer server.Close()
+
+	send := func(t *testing.T, raw string, trickle bool) int {
+		t.Helper()
+		called.Store(false)
+		conn, err := net.Dial("tcp", server.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		io.WriteString(conn, raw)
+		if trickle {
+			go func() {
+				for range 1000 {
+					if _, err := conn.Write([]byte("a")); err != nil {
+						return
+					}
+					time.Sleep(50 * time.Millisecond)
+				}
+			}()
+		}
+		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatalf("no response: %v", err)
+		}
+		res.Body.Close()
+		if called.Load() {
+			t.Error("route handler ran after body timed out in SpoofMethods")
+		}
+		return res.StatusCode
+	}
+
+	t.Run("stalled form with _method prefix", func(t *testing.T) {
+		raw := "POST /ignore HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 1000\r\n\r\n_method=DELETE&a="
+		if status := send(t, raw, false); status != http.StatusRequestTimeout {
+			t.Errorf("got %d, want 408", status)
+		}
+	})
+
+	t.Run("stalled multipart form", func(t *testing.T) {
+		raw := "POST /ignore HTTP/1.1\r\nHost: localhost\r\nContent-Type: multipart/form-data; boundary=b\r\nContent-Length: 1000\r\n\r\n"
+		if status := send(t, raw, false); status != http.StatusRequestTimeout {
+			t.Errorf("got %d, want 408", status)
+		}
+	})
+
+	t.Run("trickled form", func(t *testing.T) {
+		raw := "POST /ignore HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 1000\r\n\r\n_method=DELETE&a="
+		if status := send(t, raw, true); status != http.StatusRequestTimeout {
+			t.Errorf("got %d, want 408", status)
+		}
 	})
 }

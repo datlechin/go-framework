@@ -299,6 +299,9 @@ func (w *statusWriter) SetReadDeadline(deadline time.Time) error {
 	if w.body != nil {
 		w.body.waitUntil(deadline)
 	}
+	if w.stream != nil {
+		w.stream.waitUntil(deadline)
+	}
 
 	return http.NewResponseController(w.ResponseWriter).SetReadDeadline(deadline)
 }
