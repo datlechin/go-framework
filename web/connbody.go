@@ -137,7 +137,19 @@ func (b *connBody) Read(p []byte) (int, error) {
 	b.stalled = b.stalled || errors.Is(err, os.ErrDeadlineExceeded)
 	b.mu.Unlock()
 
-	return n, err
+	return n, timedOut(err)
+}
+
+// timedOut turns the error of a read that gave up waiting for the client into
+// a 408 [*Error], so a handler that reads the body itself and fails with the
+// read's error answers as the framework's own readers do. The error still
+// matches [os.ErrDeadlineExceeded].
+func timedOut(err error) error {
+	if !errors.Is(err, os.ErrDeadlineExceeded) {
+		return err
+	}
+
+	return &Error{Status: http.StatusRequestTimeout, Message: "The request body took too long to arrive.", Err: err}
 }
 
 // readStream reads a stream's body. A stream's read deadline can keep running
@@ -166,7 +178,7 @@ func (b *connBody) readStream(p []byte) (int, error) {
 		b.timer.Stop()
 	}
 
-	return n, err
+	return n, timedOut(err)
 }
 
 // endStream ends a stream's body whose read waited too long. A handler past

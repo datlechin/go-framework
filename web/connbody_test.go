@@ -100,6 +100,30 @@ func TestABodyThatStopsArrivingTimesOut(t *testing.T) {
 	}
 }
 
+func TestAHandlerReadingTheBodyItselfFailsWith408WhenItStopsArriving(t *testing.T) {
+	defer web.ShortenBodyDrain(time.Minute)()
+	var failed error
+	conn, reader := dial(t, 200*time.Millisecond, func(r *web.Request) *web.Response {
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			failed = err
+
+			return web.Fail(err)
+		}
+
+		return web.Text("read")
+	})
+
+	io.WriteString(conn, "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/octet-stream\r\nContent-Length: 10\r\n\r\nabc")
+	status, _ := answer(t, conn, reader, 5*time.Second)
+
+	if status != http.StatusRequestTimeout {
+		t.Errorf("got %d, want 408", status)
+	}
+	if !errors.Is(failed, os.ErrDeadlineExceeded) {
+		t.Errorf("the read failed with %v, which no longer matches os.ErrDeadlineExceeded", failed)
+	}
+}
+
 func TestAZeroBodyTimeoutLeavesTheBodyToTheRoutesTimeout(t *testing.T) {
 	defer web.ShortenBodyDrain(100 * time.Millisecond)()
 	read := func(r *web.Request) *web.Response {

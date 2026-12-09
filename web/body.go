@@ -127,10 +127,6 @@ func bodyError(err error) error {
 	if _, ok := errors.AsType[*Error](err); ok {
 		return err
 	}
-	if errors.Is(err, os.ErrDeadlineExceeded) {
-		return &Error{Status: http.StatusRequestTimeout, Message: "The request body took too long to arrive.", Err: err}
-	}
-
 	return &Error{Status: http.StatusBadRequest, Message: "The request body could not be read.", Err: err}
 }
 
