@@ -438,6 +438,7 @@ func (k *Kernel) request(hr *http.Request, w http.ResponseWriter) (*Request, *st
 			conn:      http.NewResponseController(w),
 			timeout:   cfg.Server.BodyTimeout,
 			continues: strings.EqualFold(strings.TrimSpace(hr.Header.Get("Expect")), "100-continue"),
+			stream:    hr.ProtoMajor > 1,
 		}
 		// A server that bounds reading the whole request keeps that bound.
 		if server, ok := hr.Context().Value(http.ServerContextKey).(*http.Server); ok && server.ReadTimeout > 0 {

@@ -669,3 +669,112 @@ func TestAnUnreadBodyTooLongToWaitForKeepsTheHandlersContext(t *testing.T) {
 		})
 	}
 }
+
+// serveHTTP2 starts a TLS server speaking HTTP/2 for handler, whose request
+// bodies may pause for timeout, and returns a client for it.
+func serveHTTP2(t *testing.T, timeout time.Duration, handler web.Handler) (*httptest.Server, *http.Client) {
+	t.Helper()
+	k, _ := kernel(handler)
+	k.Config = config.Default()
+	k.Config.Server.BodyTimeout = timeout
+	server := httptest.NewUnstartedServer(k)
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	t.Cleanup(server.Close)
+
+	return server, server.Client()
+}
+
+// post sends body to server over HTTP/2 and returns the response's status and
+// body, or fails the test.
+func post(t *testing.T, server *httptest.Server, client *http.Client, body io.Reader) (int, string) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, server.URL, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.ProtoMajor != 2 {
+		t.Fatalf("got %s, want HTTP/2", res.Proto)
+	}
+	got, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatalf("reading the response body: %v", err)
+	}
+
+	return res.StatusCode, string(got)
+}
+
+func TestAnHTTP2HandlerBusyBetweenReadsGetsABodyThatKeepsArriving(t *testing.T) {
+	server, client := serveHTTP2(t, 300*time.Millisecond, func(r *web.Request) *web.Response {
+		first := make([]byte, 5)
+		if _, err := io.ReadFull(r.Body, first); err != nil {
+			return web.Fail(err)
+		}
+		time.Sleep(500 * time.Millisecond)
+		rest, err := io.ReadAll(r.Body)
+		if err != nil {
+			return web.Fail(err)
+		}
+
+		return web.Text(string(first) + string(rest))
+	})
+	body, sender := io.Pipe()
+	go func() {
+		for _, part := range []string{"aaaaa", "bbbbb", "ccccc"} {
+			io.WriteString(sender, part)
+			time.Sleep(200 * time.Millisecond)
+		}
+		sender.Close()
+	}()
+
+	if status, got := post(t, server, client, body); status != http.StatusOK || got != "aaaaabbbbbccccc" {
+		t.Errorf("got %d %q, want 200 \"aaaaabbbbbccccc\"", status, got)
+	}
+}
+
+func TestAnHTTP2BodyThatStopsArrivingTimesOut(t *testing.T) {
+	server, client := serveHTTP2(t, 200*time.Millisecond, func(r *web.Request) *web.Response {
+		if _, err := r.JSON[map[string]any](); err != nil {
+			return web.Fail(err)
+		}
+
+		return web.Text("read")
+	})
+	body, sender := io.Pipe()
+	t.Cleanup(func() { sender.Close() })
+	go io.WriteString(sender, `{"a"`)
+	started := time.Now()
+
+	if status, _ := post(t, server, client, body); status != http.StatusRequestTimeout {
+		t.Errorf("got %d, want 408", status)
+	}
+	if waited := time.Since(started); waited > 2*time.Second {
+		t.Errorf("answered after %s, want about 200ms", waited)
+	}
+}
+
+func TestClosingAnHTTP2BodyStillArrivingDoesntWait(t *testing.T) {
+	var took time.Duration
+	server, client := serveHTTP2(t, time.Minute, func(r *web.Request) *web.Response {
+		started := time.Now()
+		r.Body.Close()
+		took = time.Since(started)
+
+		return web.Text("ok")
+	})
+	body, sender := io.Pipe()
+	t.Cleanup(func() { sender.Close() })
+	go io.WriteString(sender, "a")
+
+	if status, got := post(t, server, client, body); status != http.StatusOK || got != "ok" {
+		t.Errorf("got %d %q, want 200 \"ok\"", status, got)
+	}
+	if took > 100*time.Millisecond {
+		t.Errorf("closing the body took %s, want no wait", took)
+	}
+}

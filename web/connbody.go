@@ -33,6 +33,12 @@ type connBody struct {
 	// continues reports whether the client waits for permission to send the
 	// body (Expect: 100-continue).
 	continues bool
+	// stream reports whether the body arrives on a stream of its own, as on
+	// HTTP/2 and HTTP/3, rather than on the connection the client's next
+	// request uses.
+	stream bool
+	// timer ends a read of a stream's body that waits too long.
+	timer *time.Timer
 
 	mu      sync.Mutex
 	until   time.Time // when set, no read waits past it
@@ -43,6 +49,10 @@ type connBody struct {
 }
 
 func (b *connBody) Read(p []byte) (int, error) {
+	if b.stream {
+		return b.readStream(p)
+	}
+
 	b.mu.Lock()
 	if b.stopped {
 		b.mu.Unlock()
@@ -83,10 +93,43 @@ func (b *connBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// Close stops reading the body. Closing reads what's left of it, as the
-// server does, so it waits for the client no longer than finish. A body
-// with more to come is left for the server to close once the request is done.
+// readStream reads a stream's body. A stream's read deadline can keep running
+// after a read returns, so it would count the time the handler spends between
+// reads against the client. A timer bounds each read instead, and ends the
+// stream's body only if the read is still waiting when it fires.
+func (b *connBody) readStream(p []byte) (int, error) {
+	b.mu.Lock()
+	wait, bounded := b.timeout, b.timeout > 0
+	if !b.until.IsZero() {
+		if left := time.Until(b.until); !bounded || left < wait {
+			wait, bounded = left, true
+		}
+	}
+	b.mu.Unlock()
+
+	if bounded {
+		if b.timer == nil {
+			b.timer = time.AfterFunc(wait, func() { _ = b.conn.SetReadDeadline(longAgo) })
+		} else {
+			b.timer.Reset(wait)
+		}
+	}
+	n, err := b.body.Read(p)
+	if bounded {
+		b.timer.Stop()
+	}
+
+	return n, err
+}
+
+// Close stops reading the body. Closing an HTTP/1 body reads what's left of
+// it, as the server does, so it waits for the client no longer than finish. A
+// body with more to come is left for the server to close once the request is
+// done. A stream's body closes at once.
 func (b *connBody) Close() error {
+	if b.stream {
+		return b.body.Close()
+	}
 	b.finish()
 	if b.unread() {
 		return nil
