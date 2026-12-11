@@ -255,6 +255,9 @@ func routes() func(route *routing.Router, cfg *config.Config) {
 		})
 		route.Middleware(middleware.Throttle{Limit: rate.PerMinute(2)}).Get("/limited", func(*web.Request) *web.Response { return web.Text("ok") })
 
+		route.Get("/members/login", func(*web.Request) *web.Response { return web.Text("Members, log in") })
+		route.Middleware(membersOnly{}).Get("/members/library", func(*web.Request) *web.Response { return web.Text("library") })
+
 		route.Middleware(auth.Authenticate{}).Group(func(route *routing.Router) {
 			route.Get("/dashboard", func(r *web.Request) *web.Response {
 				user := r.User[User]()
@@ -478,6 +481,27 @@ func TestUsersLogInAndReturnToTheirIntendedPage(t *testing.T) {
 	client.Get("/whoami").AssertSee("guest")
 	client.Get("/billing").AssertRedirect("/login")
 	client.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}}).AssertRedirect("/billing")
+}
+
+// membersOnly sends guests to the members' own login page.
+type membersOnly struct{}
+
+func (membersOnly) Handle(r *web.Request, next web.Next) *web.Response {
+	if auth.Check(r) {
+		return next(r)
+	}
+	auth.SetIntendedURL(r, r.FullURL())
+
+	return web.Redirect("/members/login")
+}
+
+func TestMiddlewareOfYourOwnSetsTheIntendedPage(t *testing.T) {
+	client, _ := newClient(t)
+	createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+
+	client.Get("/members/library").AssertRedirect("/members/login")
+	client.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}}).AssertRedirect("/members/library")
+	client.Get("/members/library").AssertOK().AssertSee("library")
 }
 
 func TestALoginFormsErrorsStayInItsBag(t *testing.T) {

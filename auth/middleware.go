@@ -121,7 +121,7 @@ func (m via[U]) Handle(r *web.Request, next web.Next) *web.Response {
 
 // RedirectIntended redirects the user to the URL saved in the session when
 // [Authenticate] or [RequireVerifiedEmail] intercepted their GET request, or
-// to fallback if no intended URL is stored:
+// by [SetIntendedURL], or to fallback if no intended URL is stored:
 //
 //	return auth.RedirectIntended("/dashboard")
 func RedirectIntended(fallback string) *web.Response {
@@ -150,10 +150,27 @@ func redirectIntended(res *web.Response) *web.Response {
 	})
 }
 
+// SetIntendedURL saves url in the session as the page to return to after
+// login, so [RedirectIntended] and [RedirectIntendedRoute] redirect there.
+// Middleware that sends guests to a login page of its own calls it with the
+// page they asked for:
+//
+//	if !auth.Check(r) {
+//		auth.SetIntendedURL(r, r.FullURL())
+//		return web.Redirect("/members/login")
+//	}
+//
+// It does nothing on a route without a session.
+func SetIntendedURL(r *web.Request, url string) {
+	if r.HasSession() {
+		r.Session().Put(intendedKey, url)
+	}
+}
+
 // rememberIntended stores the page a GET request was for, so
 // RedirectIntended can return to it.
 func rememberIntended(r *web.Request) {
-	if r.Method == http.MethodGet && r.HasSession() {
-		r.Session().Put(intendedKey, r.FullURL())
+	if r.Method == http.MethodGet {
+		SetIntendedURL(r, r.FullURL())
 	}
 }

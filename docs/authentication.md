@@ -546,6 +546,21 @@ func Web(route *routing.Router, cfg *config.Config) {
 
 A handler or a form may also send a guest to the login page by failing with `auth.ErrUnauthenticated`.
 
+Middleware of your own that sends guests to another login page, such as a members' area's, saves the page they asked for with `auth.SetIntendedURL`, so `auth.RedirectIntended` returns them there after they log in:
+
+```go
+type MembersOnly struct{}
+
+func (MembersOnly) Handle(r *web.Request, next web.Next) *web.Response {
+	if auth.Check(r) {
+		return next(r)
+	}
+	auth.SetIntendedURL(r, r.FullURL())
+
+	return web.RedirectRoute("members.login")
+}
+```
+
 <a name="pages-for-guests-only"></a>
 ### Pages for guests only
 
