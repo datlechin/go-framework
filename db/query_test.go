@@ -795,6 +795,47 @@ func TestOrderingByListsRandomlyAndAgain(t *testing.T) {
 	})
 }
 
+func TestNullsSortInTheSamePlaceOnEveryDatabase(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		create(t, conn, "dbtest_due_tasks", func(table *db.Blueprint) {
+			table.ID()
+			table.String("name")
+			table.Integer("due_in").Nullable()
+		})
+		tasks := db.Table("dbtest_due_tasks").On(conn)
+		err := tasks.Insert(ctx,
+			db.Values{"name": "Plan", "due_in": 3},
+			db.Values{"name": "Someday", "due_in": nil},
+			db.Values{"name": "Ship", "due_in": 1},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		cases := []struct {
+			name  string
+			query *db.Query
+			want  []string
+		}{
+			{"nulls first, ascending", tasks.OrderByNullsFirst("due_in", db.Asc), []string{"Someday", "Ship", "Plan"}},
+			{"nulls first, descending", tasks.OrderByNullsFirst("due_in", db.Desc), []string{"Someday", "Plan", "Ship"}},
+			{"nulls last, ascending", tasks.OrderByNullsLast("due_in", db.Asc), []string{"Ship", "Plan", "Someday"}},
+			{"nulls last, descending", tasks.OrderByNullsLast("due_in", db.Desc), []string{"Plan", "Ship", "Someday"}},
+			{"qualified", tasks.OrderByNullsLast("dbtest_due_tasks.due_in", db.Asc), []string{"Ship", "Plan", "Someday"}},
+		}
+		for _, c := range cases {
+			got, err := c.query.Pluck[string](ctx, "name")
+			if err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+			if diff := cmp.Diff(c.want, got); diff != "" {
+				t.Errorf("%s: names differ (-want +got):\n%s", c.name, diff)
+			}
+		}
+	})
+}
+
 func TestParseDirectionRejectsAnythingButAscAndDesc(t *testing.T) {
 	for input, want := range map[string]db.Direction{"asc": db.Asc, "DESC": db.Desc, "Desc": db.Desc} {
 		if got, err := db.ParseDirection(input); err != nil || got != want {

@@ -266,6 +266,14 @@ func TestModelQueriesHaveTheQueryBuildersClauses(t *testing.T) {
 				model.Query[Post]().InOrderOf("title", "Popular", "Draft", "Hello"),
 				[]string{"Popular", "Draft", "Hello"},
 			},
+			"OrderByNullsFirst": {
+				model.Query[Post]().OrderByNullsFirst("published_at", db.Desc),
+				[]string{"Draft", "Hello", "Popular"},
+			},
+			"OrderByNullsLast": {
+				model.Query[Post]().OrderByNullsLast("published_at", db.Asc),
+				[]string{"Popular", "Hello", "Draft"},
+			},
 			"GroupBy": {
 				model.Query[Post]().
 					Join("modeltest_posts as others", "others.votes", ">=", "votes").
@@ -281,7 +289,7 @@ func TestModelQueriesHaveTheQueryBuildersClauses(t *testing.T) {
 					t.Fatal(err)
 				}
 				got := titles(posts)
-				if name != "Union" && name != "Distinct" && name != "GroupBy" && name != "InOrderOf" {
+				if !slices.Contains([]string{"Union", "Distinct", "GroupBy", "InOrderOf", "OrderByNullsFirst", "OrderByNullsLast"}, name) {
 					slices.Sort(got)
 				}
 				if diff := cmp.Diff(test.want, got); diff != "" {

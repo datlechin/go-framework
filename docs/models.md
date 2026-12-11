@@ -614,6 +614,12 @@ posts, err := model.Query[models.Post]().
 posts, err := model.Query[models.Post]().Latest("created_at").Limit(10).Get(r)
 ```
 
+To sort by a column that may be `NULL`, use [`OrderByNullsFirst` or `OrderByNullsLast`](queries.md#ordering-grouping-limit-and-offset) with a direction, which put `NULL` in the same place on every database:
+
+```go
+tasks, err := model.Query[models.Task]().OrderByNullsLast("due_at", db.Asc).Get(r)
+```
+
 To order models by a value from another table (for example, sorting users by their most recent login), pass a scalar [`db.Table`](queries.md) subquery to `OrderBySub` or `OrderBySubDesc`:
 
 ```go

@@ -1279,6 +1279,41 @@ func (q *Query) OrderByDirection(column string, direction Direction) *Query {
 	return q.orderBy(column, direction == Desc)
 }
 
+// OrderByNullsFirst appends an ORDER BY clause on column in the given
+// [Direction] that puts NULLs before every other value. PostgreSQL sorts
+// NULLs after other values and MySQL, MariaDB, and SQLite before them, so
+// [Query.OrderBy] on a nullable column orders rows differently on each
+// database, where OrderByNullsFirst gives the same order on all of them:
+//
+//	tasks, err := db.Table("tasks").OrderByNullsFirst("due_at", db.Asc).Get[Task](ctx)
+//
+// Like [Query.OrderByRaw], it cannot be combined with [Query.CursorPaginate].
+func (q *Query) OrderByNullsFirst(column string, direction Direction) *Query {
+	return q.orderByNulls(column, direction, false)
+}
+
+// OrderByNullsLast appends an ORDER BY clause on column in the given
+// [Direction] that puts NULLs after every other value, on every database,
+// like [Query.OrderByNullsFirst].
+func (q *Query) OrderByNullsLast(column string, direction Direction) *Query {
+	return q.orderByNulls(column, direction, true)
+}
+
+// orderByNulls sorts by whether column is NULL before sorting by column,
+// since MySQL and MariaDB have no NULLS FIRST or NULLS LAST.
+func (q *Query) orderByNulls(column string, direction Direction, last bool) *Query {
+	null, value := 0, 1
+	if last {
+		null, value = 1, 0
+	}
+	nulls := q.order(order{sql: func(conn *DB) (Expr, error) {
+		sql, err := conn.dialect.column(column)
+		return Expr{SQL: fmt.Sprintf("case when %s is null then %d else %d end", sql, null, value)}, err
+	}})
+
+	return nulls.OrderByDirection(column, direction)
+}
+
 // InOrderOf sorts rows according to the explicit order of values in column,
 // placing rows whose value does not appear in values last:
 //

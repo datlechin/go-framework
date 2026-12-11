@@ -179,6 +179,18 @@ func (b *Builder[T]) OrderByDirection(column string, direction db.Direction) *Bu
 	return b.with(b.query.OrderByDirection(b.orderColumn(column), direction))
 }
 
+// OrderByNullsFirst sorts models by column in the given [db.Direction] with
+// NULLs first on every database, like [db.Query.OrderByNullsFirst].
+func (b *Builder[T]) OrderByNullsFirst(column string, direction db.Direction) *Builder[T] {
+	return b.with(b.query.OrderByNullsFirst(b.orderColumn(column), direction))
+}
+
+// OrderByNullsLast sorts models by column in the given [db.Direction] with
+// NULLs last on every database, like [db.Query.OrderByNullsLast].
+func (b *Builder[T]) OrderByNullsLast(column string, direction db.Direction) *Builder[T] {
+	return b.with(b.query.OrderByNullsLast(b.orderColumn(column), direction))
+}
+
 // Reorder clears any previously added ORDER BY clauses so subsequent ordering
 // calls start fresh.
 func (b *Builder[T]) Reorder() *Builder[T] {

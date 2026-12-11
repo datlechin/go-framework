@@ -561,7 +561,11 @@ db.Table("users").OrderByDesc("created_at").OrderBy("name")
 db.Table("logins").Latest("created_at").Limit(10)
 ```
 
-Sort by columns that can't be `NULL`, like `created_at`, because databases don't agree on where `NULL` goes.
+Databases don't agree on where `NULL` goes: PostgreSQL sorts it after every other value, and MySQL, MariaDB, and SQLite before. To sort by a column that may be `NULL`, like a task's due date, use `OrderByNullsFirst` or `OrderByNullsLast` with a direction, which put `NULL` in the same place on every database:
+
+```go
+db.Table("tasks").OrderByNullsLast("due_at", db.Asc)
+```
 
 To sort rows by a list of values in an order you choose (for example, ticket statuses in the order your support team works through them), use `InOrderOf`. Rows whose value isn't in the list come last:
 
