@@ -2,8 +2,6 @@ package auth_test
 
 import (
 	"context"
-	"crypto/sha1"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -32,7 +30,6 @@ import (
 	"go.laravel.com/rate"
 	"go.laravel.com/routing"
 	"go.laravel.com/session"
-	"go.laravel.com/urls"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
@@ -908,8 +905,7 @@ func TestRequestGuardRoutesResetPasswordsAndVerifyEmails(t *testing.T) {
 		AssertOK().AssertSee("reset Taylor")
 	client.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"new-secret"}}).AssertRedirect("/dashboard")
 
-	emailHash := sha1.Sum([]byte(user.Email))
-	verify, err := urls.TemporarySignedRoute(client.Context(), "api.verification.verify", time.Hour, "id", itoa(user.ID), "hash", hex.EncodeToString(emailHash[:]))
+	verify, err := auth.VerificationLinkTo(client.Context(), "api.verification.verify", &user)
 	if err != nil {
 		t.Fatal(err)
 	}
