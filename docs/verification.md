@@ -396,6 +396,14 @@ func Resend(r *web.Request) *web.Response {
 
 Like `SendVerificationLink`, `SendVerificationLinkWith` calls your function only for a user who hasn't verified their email yet. To put the link in another email regardless, such as a welcome email, call `auth.VerificationLink(r, user)`, which returns the link.
 
+A verify route with another name, such as an API's, gets its links from `auth.VerificationLinkTo`, which signs a link to the route you name. That route declares the same `{id}` and `{hash}` parameters, and its handler calls `auth.VerifyEmail` as the `verification.verify` handler does:
+
+```go
+route.Get("/api/email/verify/{id}/{hash}", api.VerifyEmail).Name("api.verification.verify")
+
+link, err := auth.VerificationLinkTo(r, "api.verification.verify", user)
+```
+
 <a name="testing"></a>
 ## Testing
 

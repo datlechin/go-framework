@@ -28,7 +28,17 @@ var ErrInvalidVerificationLink error = &web.Error{Status: http.StatusForbidden, 
 // holding the user's ID and a hash of their email address, so changing the
 // email invalidates existing links.
 func VerificationLink[U MustVerifyEmail](r *web.Request, user *U) (string, error) {
-	return urls.TemporarySignedRoute(r, "verification.verify", verificationLifetime, "id", (*user).AuthIdentifier(), "hash", emailHash((*user).EmailForVerification()))
+	return VerificationLinkTo(r, "verification.verify", user)
+}
+
+// VerificationLinkTo generates a 60-minute signed URL like [VerificationLink]
+// for the route called name, such as an API's own verify route, whose
+// handler calls [VerifyEmail]. The route must declare {id} and {hash}
+// parameters:
+//
+//	link, err := auth.VerificationLinkTo(ctx, "api.verification.verify", user)
+func VerificationLinkTo[U MustVerifyEmail](ctx context.Context, name string, user *U) (string, error) {
+	return urls.TemporarySignedRoute(ctx, name, verificationLifetime, "id", (*user).AuthIdentifier(), "hash", emailHash((*user).EmailForVerification()))
 }
 
 // SendVerificationLink queues a [VerificationEmail] containing
@@ -88,7 +98,8 @@ type linkEmail struct {
 
 // VerifyEmail validates the signed verification link on r for the
 // authenticated user, marks their email as verified, and returns the updated
-// user. Call it inside the handler for the route named "verification.verify".
+// user. Call it inside the handler for the route named "verification.verify",
+// or for the route a [VerificationLinkTo] link names.
 //
 // Guests receive [ErrUnauthenticated]. Expired or tampered links return an
 // HTTP 403 error wrapping [urls.ErrExpired] or [urls.ErrInvalidSignature], and
