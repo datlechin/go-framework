@@ -2006,6 +2006,25 @@ func TestRawQueriesSpreadListsAndRows(t *testing.T) {
 	})
 }
 
+func TestRawMethodsWriteAQueryArgumentAsItsSQL(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		popular := db.Table("dbtest_posts").Select("id").WhereGt("votes", 50)
+
+		titles, err := db.Table("dbtest_posts").On(conn).WhereRaw("id in (?) and votes < ?", popular, 100).OrderBy("id").Pluck[string](ctx, "title")
+		if diff := cmp.Diff([]string{"Popular"}, titles); err != nil || diff != "" {
+			t.Errorf("WhereRaw with a query read %v (%v), want Popular", titles, err)
+		}
+		if conn.Dialect() != db.Postgres {
+			return
+		}
+		titles, err = db.Table("dbtest_posts").On(conn).WhereRaw("id = any(array(?))", popular).OrderBy("id").Pluck[string](ctx, "title")
+		if diff := cmp.Diff([]string{"Popular", "Draft"}, titles); err != nil || diff != "" {
+			t.Errorf("WhereRaw with a query in an array read %v (%v), want Popular and Draft", titles, err)
+		}
+	})
+}
+
 func TestSelectSetsScansEachResultSet(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())

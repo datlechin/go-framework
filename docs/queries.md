@@ -790,6 +790,16 @@ ranked, err := db.Table("players").
 	Get[rankedPlayer](ctx)
 ```
 
+An argument that is a query is written in place of its `?` as the query's SQL, so the raw methods can hand a subquery to an operator that the builder doesn't model, such as PostgreSQL's `= any(array(...))`:
+
+```go
+tagged := db.Table("post_tag").Select("post_id").WhereEq("tag_id", tagID)
+
+posts, err := db.Table("posts").
+	WhereRaw("id = any(array(?))", tagged).
+	Get[Post](ctx)
+```
+
 To use an expression where a value goes (for example, posts with more than twice as many votes as downvotes), wrap it in `db.Raw`. A `db.Raw` works as the value in `Where`, an insert, or an update:
 
 ```go

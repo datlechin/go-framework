@@ -116,11 +116,37 @@ func fragments(columns []selected) []fragment {
 	return out
 }
 
-// fixed returns a fragment that's the same SQL on every dialect.
+// fixed returns a fragment that's the same SQL on every dialect. An argument
+// that is a [*Query] is compiled for the dialect of the query that holds the
+// fragment, and written in place of its ? as an [Expr] is.
 func fixed(sql string, args ...any) fragment {
-	expr := expanded(sql, args)
+	if !slices.ContainsFunc(args, isQuery) {
+		expr := expanded(sql, args)
 
-	return func(*DB) (Expr, error) { return expr, expr.err }
+		return func(*DB) (Expr, error) { return expr, expr.err }
+	}
+
+	return func(conn *DB) (Expr, error) {
+		compiled := slices.Clone(args)
+		for i, arg := range compiled {
+			if query, ok := arg.(*Query); ok {
+				sql, args, err := query.compileSelect(conn)
+				if err != nil {
+					return Expr{}, err
+				}
+				compiled[i] = Expr{SQL: sql, Args: args}
+			}
+		}
+		expr := expanded(sql, compiled)
+
+		return expr, expr.err
+	}
+}
+
+func isQuery(arg any) bool {
+	_, ok := arg.(*Query)
+
+	return ok
 }
 
 // quoted returns a fragment that's an identifier, quoted for the dialect.
@@ -1115,6 +1141,11 @@ func (d Dialect) part(p part, sql string) string {
 }
 
 // WhereRaw adds a raw SQL condition wrapped in parentheses and joined with AND.
+// An argument that is a [*Query] is written in place of its ? as the query's
+// SQL, so it can be a subquery that an operator takes:
+//
+//	tagged := db.Table("post_tag").Select("post_id").WhereEq("tag_id", tagID)
+//	posts := db.Table("posts").WhereRaw("id = any(array(?))", tagged)
 func (q *Query) WhereRaw(sql string, args ...any) *Query {
 	return q.add("and", fixed("("+sql+")", args...))
 }
